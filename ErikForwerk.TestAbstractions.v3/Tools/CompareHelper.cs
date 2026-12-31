@@ -1,3 +1,5 @@
+
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 
 using Xunit;
@@ -14,13 +16,18 @@ public static class CompareHelper
 	//-----------------------------------------------------------------------------------------------------------------
 	#region Helper Methods
 
-	private static void AssertProperties<T>(T expected, T actual, PropertyAssertDelegate assertLogic)
+	private static void AssertProperties([NotNull]object? expected, [NotNull]object? actual, PropertyAssertDelegate assertLogic)
 	{
 		//--- tests are pointless if the objects are the same instance --------
+		Assert.NotNull(expected);
+		Assert.NotNull(actual);
+
 		Assert.False(ReferenceEquals(expected, actual));
 
 		//--- compare all properties via reflection -----------------------
-		PropertyInfo[] properties = typeof(T).GetProperties(BindingFlags.Public | BindingFlags.Instance);
+		PropertyInfo[] properties = expected
+			.GetType()
+			.GetProperties(BindingFlags.Public | BindingFlags.Instance);
 
 		foreach (PropertyInfo prop in properties)
 		{
@@ -40,8 +47,15 @@ public static class CompareHelper
 		}
 	}
 
-	public static void AssertEqual<T>(T expected, T actual, ITestOutputHelper testOutput)
+	public static void AssertEqual(object? expected, object? actual, ITestOutputHelper testOutput, bool disallowActualExcessProperties = false)
 	{
+		if (expected is null && actual is null)
+		{
+			testOutput.WriteLine($"[✔ Both objects are null]");
+			return;
+		}
+
+		//---------------------------------------------------------------------
 		AssertProperties(
 			expected
 			, actual
@@ -52,10 +66,35 @@ public static class CompareHelper
 				testOutput.WriteLine($"[✔ '{a}' == '{b}']");
 				testOutput.WriteLine(string.Empty);
 			});
+
+		//---------------------------------------------------------------------
+		if (disallowActualExcessProperties)
+		{
+			PropertyInfo[] excessProperties = actual
+				.GetType()
+				.GetProperties(BindingFlags.Public | BindingFlags.Instance)
+				.Except(expected
+					.GetType()
+					.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+				.ToArray();
+
+			if (excessProperties.Length > 0)
+			{
+				testOutput.WriteLine($"✖ [{nameof(actual)}] contains the following excess properties compared to [{nameof(expected)}]:");
+
+				foreach (var prop in excessProperties)
+					testOutput.WriteLine($"  - {prop.Name}");
+			}
+
+			Assert.Empty(excessProperties);
+		}
 	}
 
-	public static void AssertCompletelyUnequal<T>(T expected, T actual, ITestOutputHelper testOutput)
+	public static void AssertCompletelyUnequal(object? expected, object? actual, ITestOutputHelper testOutput)
 	{
+		if (expected is null || actual is null)
+			Assert.Fail("One of the objects is null, cannot assert completely unequal.");
+
 		AssertProperties(
 			expected
 			, actual
