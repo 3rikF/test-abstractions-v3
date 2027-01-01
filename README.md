@@ -162,8 +162,16 @@ public void TestWithRandomData()
 
     // Get random enum value
     var randomStatus = autoProps.GetRandomEnum<MyStatus>();
+
+    // Generate a new instance with different properties
+    var existing = new MyClass();
+    var different = autoProps.GenerateDifferentFrom(existing);
 }
 ```
+
+`GenerateDifferentFrom` flips booleans, populates null or empty strings, and generates different values for supported scalars and enums. Nullable value types toggle between null and a value. Nested objects are populated recursively; non-empty arrays, lists, and supported collection interfaces retain their length and differ at every corresponding element. Null and empty collections become non-empty.
+
+Properties must be publicly readable and writable, and object types must have public parameterless constructors. Unsupported types, indexers, cycles, enum values without alternatives, and setters that prevent the required differences cause an exception. Only single-dimensional, zero-based arrays and the `IEnumerable<T>`, `ICollection<T>`, and `List<T>` collection types are supported. Sequences must be repeatable and contain no more than 10,000 elements.
 
 ### File Cleanup
 
