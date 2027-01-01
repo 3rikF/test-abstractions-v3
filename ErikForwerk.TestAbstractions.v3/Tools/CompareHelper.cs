@@ -3,6 +3,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 
 using Xunit;
+using Xunit.Sdk;
 
 //-----------------------------------------------------------------------------------------------------------------------------------------
 namespace ErikForwerk.TestAbstractions.v3.Tools;
@@ -93,7 +94,7 @@ public static class CompareHelper
 	public static void AssertCompletelyUnequal(object? expected, object? actual, ITestOutputHelper testOutput)
 	{
 		if (expected is null || actual is null)
-			Assert.Fail("One of the objects is null, cannot assert completely unequal.");
+			throw NotNullException.ForNullValue();
 
 		AssertProperties(
 			expected

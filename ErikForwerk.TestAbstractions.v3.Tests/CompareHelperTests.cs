@@ -42,6 +42,12 @@ public sealed class CompareHelperTests(ITestOutputHelper toh) : TestBase(toh)
 		public IEnumerable<object>? Objects { get; set; }
 	}
 
+	[ExcludeFromCodeCoverage(Justification = Excuses.DUMMY_TEST_CLASS)]
+	internal sealed record FourthDummyTestClass : FirstDummyTestClass
+	{
+		public int Extra { get; set; }
+	}
+
 	#endregion Nested Types
 
 	//-----------------------------------------------------------------------------------------------------------------
@@ -98,6 +104,40 @@ public sealed class CompareHelperTests(ITestOutputHelper toh) : TestBase(toh)
 
 	//-----------------------------------------------------------------------------------------------------------------
 	#region Test Methods
+
+	[Fact]
+	public void CompareTestHelper_AssertEqual_WhenBothObjectsAreNull_DoesNotThrow()
+	{
+		CompareHelper.AssertEqual(null, null, TestConsole);
+	}
+
+	[Theory]
+	[InlineData(true, false, false)]
+	[InlineData(true, true, true)]
+	[InlineData(false, true, false)]
+	public void AssertEqual_ActualExcessProperties_EnforcesConfiguredPolicy(bool testDisallowExcess, bool testHasExcess, bool expectedFailure)
+	{
+		//--- Arrange ---------------------------------------------------------
+		FDTC testExpected	= new() { Name = "Test" };
+		FDTC testActual		= testHasExcess
+			? new FourthDummyTestClass { Name = "Test" }
+			: new FDTC { Name = "Test" };
+
+		//--- Act -------------------------------------------------------------
+		Exception? testException = Record.Exception(
+			() => CompareHelper.AssertEqual(testExpected, testActual, TestConsole, testDisallowExcess));
+
+		//--- Assert ----------------------------------------------------------
+		if (expectedFailure)
+		{
+			EmptyException exception = Assert.IsType<EmptyException>(testException);
+			Assert.Contains(nameof(FourthDummyTestClass.Extra), exception.Message);
+		}
+		else
+		{
+			Assert.Null(testException);
+		}
+	}
 
 	[Theory]
 	[InlineData(true, null, null)]
@@ -217,6 +257,18 @@ public sealed class CompareHelperTests(ITestOutputHelper toh) : TestBase(toh)
 			NotEqualException ex = Assert.IsType<NotEqualException>(exception);
 			TestConsole.WriteLine($"[ ✔️ PASSED] Expected [{ex.GetType().Name}] was thrown for equal objects.");
 		}
+	}
+
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public void CompareTestHelper_AssertCompletelyUnequal_WhenEitherObjectIsNull_ThrowsNotNullException(bool expectedIsNull)
+	{
+		object? expected = expectedIsNull ? null : new FDTC();
+		object? actual = expectedIsNull ? new FDTC() : null;
+
+		_ = Assert.Throws<NotNullException>(
+			() => CompareHelper.AssertCompletelyUnequal(expected, actual, TestConsole));
 	}
 
 	#endregion Test Methods

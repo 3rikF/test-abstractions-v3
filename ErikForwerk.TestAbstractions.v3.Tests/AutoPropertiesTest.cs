@@ -26,6 +26,11 @@ public sealed class AutoPropertiesTest(ITestOutputHelper testOutputHelper) : Tes
 		Five,
 	}
 
+	private enum ESingleValue
+	{
+		Only,
+	}
+
 	[ExcludeFromCodeCoverage(Justification = Excuses.DUMMY_TEST_CLASS)]
 	private class TestClassFlat
 	{
@@ -558,6 +563,22 @@ public sealed class AutoPropertiesTest(ITestOutputHelper testOutputHelper) : Tes
 		//---- ASSERT ---------------------------------------------------------
 		Assert.Equal(ETestEnum.Three, value);
 		TestConsole.WriteLine($"[✔ PASSED] Successfully randomly chosen to single allowed enum-value {B(value)}");
+	}
+
+	[Fact]
+	public void GetRandomEnum_OnlyValueExcluded_ThrowsInvalidOperationException()
+	{
+		//--- Arrange ---------------------------------------------------------
+		const ESingleValue testExcludedValue	= ESingleValue.Only;
+		const string expectedMessage		= "There is no from [Only] different enum-value available [ESingleValue].";
+		AutoProperties sut					= new();
+
+		//--- Act -------------------------------------------------------------
+		InvalidOperationException testException = Assert.Throws<InvalidOperationException>(
+			() => sut.GetRandomEnum(typeof(ESingleValue), testExcludedValue));
+
+		//--- Assert ----------------------------------------------------------
+		Assert.Equal(expectedMessage, testException.Message);
 	}
 
 	[Fact]

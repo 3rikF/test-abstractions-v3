@@ -1,3 +1,4 @@
+﻿using System.Collections;
 using System.Reflection;
 
 //-----------------------------------------------------------------------------------------------------------------------------------------
@@ -10,6 +11,7 @@ public sealed class AutoProperties(Random? rand = null)
 	#region Fields
 
 	private const int DEFAULT_RAND_SEED = 0;
+	private const int MaxDifferentCollectionLength = 10000;
 
 	private Random _rand = rand ?? new Random(DEFAULT_RAND_SEED);
 
@@ -22,7 +24,7 @@ public sealed class AutoProperties(Random? rand = null)
 		=> _rand = new Random(seed);
 
 	public DateTime GenerateDateTime()
-		=> new DateTime(_rand.NextInt64(DateTime.MinValue.Ticks, DateTime.MaxValue.Ticks));
+		=> new (_rand.NextInt64(DateTime.MinValue.Ticks, DateTime.MaxValue.Ticks));
 
 	public Guid GenerateGuid()
 	{
@@ -36,17 +38,19 @@ public sealed class AutoProperties(Random? rand = null)
 		=> GenerateGuid().ToString();
 
 	public TEnum GetRandomEnum<TEnum>(params TEnum[] except) where TEnum : Enum
-	{
-		return (TEnum)GetRandomEnum(typeof(TEnum), except.Cast<object>().ToArray());
-	}
+		=> (TEnum)GetRandomEnum(typeof(TEnum), [.. except.Cast<object>()]);
 
-	public object GetRandomEnum(Type enumType, params object[] except)
+	public object GetRandomEnum(Type enumType, params object?[] except)
 	{
 		Enum[] allowedValues = Enum
 			.GetValues(enumType)
 			.Cast<Enum>()
+			.Distinct()
 			.Where(e => !except.Contains(e))
 			.ToArray();
+
+		if (allowedValues.Length == 0)
+			throw new InvalidOperationException($"There is no from [{string.Join("], [", except)}] different enum-value available [{enumType.Name}].");
 
 		return allowedValues
 			.ElementAt(_rand.Next(0, allowedValues.Length));
@@ -59,6 +63,227 @@ public sealed class AutoProperties(Random? rand = null)
 
 	public T GenerateClassInstance<T>() where T : new()
 		=> (T)GenerateClassInstance(typeof(T));
+
+	/// <summary>Creates an instance whose properties differ recursively from the reference.</summary>
+	/// <remarks>Nullable values are toggled. Non-empty collections retain their length and each corresponding element differs.</remarks>
+	public T GenerateDifferentFrom<T>(T reference) where T : class
+	{
+		ArgumentNullException.ThrowIfNull(reference);
+
+		Type type = reference.GetType();
+
+		return (T)GenerateDifferentValue(type, reference, type.Name, new HashSet<object>(ReferenceEqualityComparer.Instance), [])!;
+	}
+
+	private object? GenerateDifferentValue(Type type, object? reference, string path, HashSet<object> activeObjects, HashSet<Type> activeNullTypes)
+	{
+		Type? nullableType = Nullable.GetUnderlyingType(type);
+		if (nullableType is not null)
+			return reference is null
+				? GenerateDifferentValue(nullableType, null, path, activeObjects, activeNullTypes)
+				: null;
+
+		if (type == typeof(string))
+		{
+			string result = GenerateString();
+			return result.Equals(reference)
+				? result + "-different"
+				: result;
+		}
+
+		if (type == typeof(bool))
+			return reference is bool value
+				? !value
+				: false;
+
+		if (type.IsEnum)
+		{
+			if (Enum.GetValues(type).Cast<object>().All(e => e.Equals(reference)))
+				throw new InvalidOperationException($"No different value is available for enum [{type.Name}] at [{path}].");
+
+			return GetRandomEnum(type, reference);
+		}
+
+		if (type == typeof(Uri))
+		{
+			string uri = $"https://example.com/{GenerateString()}";
+			Uri result = new(uri);
+			return result.Equals(reference)
+				? new Uri(uri + "-different")
+				: result;
+		}
+
+		if (IsRandomValueType(type))
+			return GenerateDifferentRandomValue(type, reference);
+
+		if (type.IsArray || IsSupportedCollection(type))
+			return GenerateDifferentCollection(type, reference, path, activeObjects, activeNullTypes);
+
+		if (reference is not null && (type == typeof(object) || type.IsInterface || type.IsAbstract || type != reference.GetType()))
+			return GenerateDifferentValue(reference.GetType(), reference, path, activeObjects, activeNullTypes);
+
+		if (!type.IsClass || type.IsAbstract || type.GetConstructor(Type.EmptyTypes) is null)
+			throw new NotSupportedException($"Type [{type.Name}] at [{path}] cannot be constructed with a public parameterless constructor.");
+
+		bool addedNullType = reference is null && activeNullTypes.Add(type);
+		if (reference is null && !addedNullType)
+			throw new InvalidOperationException($"Cannot populate recursive null type [{type.Name}] at [{path}].");
+
+		object source = reference ?? Activator.CreateInstance(type)!;
+		if (!activeObjects.Add(source))
+			throw new InvalidOperationException($"A reference cycle was found at [{path}].");
+
+		try
+		{
+			object result = Activator.CreateInstance(type)!;
+			foreach (PropertyInfo prop in GetDifferentProperties(type, path))
+			{
+				string propertyPath = $"{path}.{prop.Name}";
+				object? value = GenerateDifferentValue(prop.PropertyType, prop.GetValue(source), propertyPath, activeObjects, activeNullTypes);
+				object? original = prop.GetValue(source);
+				prop.SetValue(result, value);
+
+if (IsSameValue(original, prop.GetValue(result)))
+					throw new InvalidOperationException($"Property [{propertyPath}] did not change after setting a different value; its setter may be ignored.");
+			}
+
+			return result;
+		}
+		finally
+		{
+			_ = activeObjects.Remove(source);
+			if (addedNullType)
+				_ = activeNullTypes.Remove(type);
+		}
+	}
+
+	private static bool IsComparableValue(Type type)
+	{
+		Type leafType = Nullable.GetUnderlyingType(type) ?? type;
+
+		return leafType == typeof(string) || leafType == typeof(bool) || leafType == typeof(Uri) || leafType.IsEnum
+			|| IsRandomValueType(leafType) || leafType.IsArray || IsSupportedCollection(leafType);
+	}
+
+	private static bool IsSameValue(object? original, object? actual)
+		=> original is IEnumerable originalItems and not string && actual is IEnumerable actualItems and not string
+			? originalItems.Cast<object?>().SequenceEqual(actualItems.Cast<object?>())
+			: Equals(original, actual);
+
+	private object GenerateDifferentCollection(Type type, object? reference, string path, HashSet<object> activeObjects, HashSet<Type> activeNullTypes)
+	{
+		if (type.IsArray && !type.IsSZArray)
+			throw new NotSupportedException($"Only single-dimensional zero-based arrays are supported at [{path}].");
+
+		Type elementType = type.IsArray
+			? type.GetElementType()!
+			: type.GetGenericArguments()[0];
+
+		if (reference is not null && !activeObjects.Add(reference))
+			throw new InvalidOperationException($"A reference cycle was found at [{path}].");
+
+		try
+		{
+			List<object?> values = reference is IEnumerable enumerable
+				? ReadCollection(enumerable, path)
+				: [];
+
+			Array result = Array.CreateInstance(elementType, Math.Max(1, values.Count));
+			for (int i = 0; i < result.Length; i++)
+			{
+				object? original = values.ElementAtOrDefault(i);
+				result.SetValue(GenerateDifferentValue(elementType, original, $"{path}[{i}]", activeObjects, activeNullTypes), i);
+			}
+
+			return type.IsGenericType && type.GetGenericTypeDefinition() == typeof(List<>)
+				? Activator.CreateInstance(type, result)!
+				: result;
+		}
+		finally
+		{
+			if (reference is not null)
+				_ = activeObjects.Remove(reference);
+		}
+	}
+
+	private static bool IsSupportedCollection(Type type)
+		=> type.IsGenericType && (type.GetGenericTypeDefinition() == typeof(IEnumerable<>)
+			|| type.GetGenericTypeDefinition() == typeof(ICollection<>)
+			|| type.GetGenericTypeDefinition() == typeof(List<>));
+
+	private static List<object?> ReadCollection(IEnumerable collection, string path)
+	{
+		List<object?> values = [];
+		foreach (object? item in collection)
+		{
+			if (values.Count == MaxDifferentCollectionLength)
+				throw new NotSupportedException($"Collection at [{path}] exceeds [{MaxDifferentCollectionLength}] elements.");
+
+			values.Add(item);
+		}
+
+		return values;
+	}
+
+	private static bool IsRandomValueType(Type type)
+		=> type == typeof(float) || type == typeof(double) || type == typeof(decimal)
+			|| type == typeof(ulong) || type == typeof(long) || type == typeof(uint) || type == typeof(int)
+			|| type == typeof(ushort) || type == typeof(short) || type == typeof(byte) || type == typeof(sbyte)
+			|| type == typeof(char) || type == typeof(DateTime) || type == typeof(DateTimeOffset)
+			|| type == typeof(DateOnly) || type == typeof(TimeOnly) || type == typeof(Guid);
+
+	private object GenerateDifferentRandomValue(Type type, object? reference)
+	{
+		for (int i = 0; i < 16; i++)
+		{
+			object value = type == typeof(DateTimeOffset)
+				? new DateTimeOffset(GenerateDateTime(), TimeSpan.Zero)
+				: GenerateSingleValue(type);
+
+			if (!value.Equals(reference))
+				return value;
+		}
+
+		object fallback = type == typeof(DateTimeOffset)
+			? DateTimeOffset.MinValue
+			: Activator.CreateInstance(type)!;
+		if (!fallback.Equals(reference))
+			return fallback;
+
+		return type switch
+		{
+			Type t when t == typeof(float)			=> 1f,
+			Type t when t == typeof(double)			=> 1d,
+			Type t when t == typeof(decimal)		=> 1m,
+			Type t when t == typeof(ulong)			=> 1UL,
+			Type t when t == typeof(long)			=> 1L,
+			Type t when t == typeof(uint)			=> 1U,
+			Type t when t == typeof(int)			=> 1,
+			Type t when t == typeof(ushort)			=> (ushort)1,
+			Type t when t == typeof(short)			=> (short)1,
+			Type t when t == typeof(byte)			=> (byte)1,
+			Type t when t == typeof(sbyte)			=> (sbyte)1,
+			Type t when t == typeof(char)			=> (char)1,
+			Type t when t == typeof(DateTime)		=> DateTime.MinValue.AddTicks(1),
+			Type t when t == typeof(DateTimeOffset)	=> DateTimeOffset.MinValue.AddTicks(1),
+			Type t when t == typeof(DateOnly)		=> DateOnly.MinValue.AddDays(1),
+			Type t when t == typeof(TimeOnly)		=> TimeOnly.MinValue.Add(TimeSpan.FromTicks(1)),
+			Type t when t == typeof(Guid)			=> new Guid("00000000-0000-0000-0000-000000000001"),
+			_ => throw new NotSupportedException($"Type [{type.Name}] is not supported.")
+		};
+	}
+
+	private static PropertyInfo[] GetDifferentProperties(Type type, string path)
+	{
+		PropertyInfo[] properties = type.GetProperties(BindingFlags.Public | BindingFlags.Instance);
+		foreach (PropertyInfo prop in properties)
+		{
+			if (prop.GetIndexParameters().Length != 0 || prop.GetMethod is not { IsPublic: true } || prop.SetMethod is not { IsPublic: true })
+				throw new NotSupportedException($"Property [{path}.{prop.Name}] must be a readable and writable non-indexed property.");
+		}
+
+		return properties;
+	}
 
 	public object GenerateClassInstance(Type type)
 	{
