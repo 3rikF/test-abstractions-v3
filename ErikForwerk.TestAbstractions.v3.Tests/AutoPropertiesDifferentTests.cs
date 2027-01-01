@@ -53,7 +53,8 @@ public sealed class AutoPropertiesDifferentTests
 
 	private sealed class ReadOnlyValue
 	{
-		public int Value => 1;
+		public int MutableValue { get; set; }
+		public int ImmutableValue => 1;
 	}
 
 	private sealed class IndexerValue
@@ -279,6 +280,40 @@ public sealed class AutoPropertiesDifferentTests
 
 		//--- Assert ----------------------------------------------------------
 		Assert.Contains(testType.Name, result.Message);
+	}
+
+	[Fact]
+	public void GenerateDifferentFrom_IgnoreReadOnlyProperties_SkipsThemRecursively()
+	{
+		//--- Arrange ---------------------------------------------------------
+		AutoProperties sut = new();
+		Box<ReadOnlyValue> testInput = new() { Value = new ReadOnlyValue { MutableValue = 42 } };
+		Box<List<ReadOnlyValue>> collectionInput = new() { Value = [new ReadOnlyValue { MutableValue = 24 }] };
+
+		//--- Act -------------------------------------------------------------
+		Box<ReadOnlyValue> result = sut.GenerateDifferentFrom(testInput, ignoreReadOnlyProperties: true);
+		Box<List<ReadOnlyValue>> collectionResult = sut.GenerateDifferentFrom(collectionInput, ignoreReadOnlyProperties: true);
+
+		//--- Assert ----------------------------------------------------------
+		Assert.NotEqual(testInput.Value.MutableValue, result.Value.MutableValue);
+		Assert.Equal(testInput.Value.ImmutableValue, result.Value.ImmutableValue);
+		Assert.NotEqual(collectionInput.Value[0].MutableValue, collectionResult.Value[0].MutableValue);
+		Assert.Equal(collectionInput.Value[0].ImmutableValue, collectionResult.Value[0].ImmutableValue);
+	}
+
+	[Fact]
+	public void GenerateDifferentFrom_IgnoreReadOnlyProperties_StillRejectsIndexers()
+	{
+		//--- Arrange ---------------------------------------------------------
+		AutoProperties sut = new();
+		IndexerValue testInput = new();
+
+		//--- Act -------------------------------------------------------------
+		NotSupportedException result = Assert.Throws<NotSupportedException>(
+			() => sut.GenerateDifferentFrom(testInput, ignoreReadOnlyProperties: true));
+
+		//--- Assert ----------------------------------------------------------
+		Assert.Contains(nameof(IndexerValue), result.Message);
 	}
 
 	[Fact]

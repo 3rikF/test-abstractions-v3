@@ -67,20 +67,26 @@ public sealed class AutoProperties(Random? rand = null)
 	/// <summary>Creates an instance whose properties differ recursively from the reference.</summary>
 	/// <remarks>Nullable values are toggled. Non-empty collections retain their length and each corresponding element differs.</remarks>
 	public T GenerateDifferentFrom<T>(T reference) where T : class
+		=> GenerateDifferentFrom(reference, ignoreReadOnlyProperties: false);
+
+	/// <summary>Creates an instance whose properties differ recursively from the reference.</summary>
+	/// <param name="ignoreReadOnlyProperties">When <see langword="true"/>, properties without a public setter are ignored.</param>
+	/// <remarks>Nullable values are toggled. Non-empty collections retain their length and each corresponding element differs.</remarks>
+	public T GenerateDifferentFrom<T>(T reference, bool ignoreReadOnlyProperties) where T : class
 	{
 		ArgumentNullException.ThrowIfNull(reference);
 
 		Type type = reference.GetType();
 
-		return (T)GenerateDifferentValue(type, reference, type.Name, new HashSet<object>(ReferenceEqualityComparer.Instance), [])!;
+		return (T)GenerateDifferentValue(type, reference, type.Name, new HashSet<object>(ReferenceEqualityComparer.Instance), [], ignoreReadOnlyProperties)!;
 	}
 
-	private object? GenerateDifferentValue(Type type, object? reference, string path, HashSet<object> activeObjects, HashSet<Type> activeNullTypes)
+	private object? GenerateDifferentValue(Type type, object? reference, string path, HashSet<object> activeObjects, HashSet<Type> activeNullTypes, bool ignoreReadOnlyProperties)
 	{
 		Type? nullableType = Nullable.GetUnderlyingType(type);
 		if (nullableType is not null)
 			return reference is null
-				? GenerateDifferentValue(nullableType, null, path, activeObjects, activeNullTypes)
+				? GenerateDifferentValue(nullableType, null, path, activeObjects, activeNullTypes, ignoreReadOnlyProperties)
 				: null;
 
 		if (type == typeof(string))
@@ -117,10 +123,10 @@ public sealed class AutoProperties(Random? rand = null)
 			return GenerateDifferentRandomValue(type, reference);
 
 		if (type.IsArray || IsSupportedCollection(type))
-			return GenerateDifferentCollection(type, reference, path, activeObjects, activeNullTypes);
+			return GenerateDifferentCollection(type, reference, path, activeObjects, activeNullTypes, ignoreReadOnlyProperties);
 
 		if (reference is not null && (type == typeof(object) || type.IsInterface || type.IsAbstract || type != reference.GetType()))
-			return GenerateDifferentValue(reference.GetType(), reference, path, activeObjects, activeNullTypes);
+			return GenerateDifferentValue(reference.GetType(), reference, path, activeObjects, activeNullTypes, ignoreReadOnlyProperties);
 
 		if (!type.IsClass || type.IsAbstract || type.GetConstructor(Type.EmptyTypes) is null)
 			throw new NotSupportedException($"Type [{type.Name}] at [{path}] cannot be constructed with a public parameterless constructor.");
@@ -136,10 +142,10 @@ public sealed class AutoProperties(Random? rand = null)
 		try
 		{
 			object result = Activator.CreateInstance(type)!;
-			foreach (PropertyInfo prop in GetDifferentProperties(type, path))
+			foreach (PropertyInfo prop in GetDifferentProperties(type, path, ignoreReadOnlyProperties))
 			{
 				string propertyPath = $"{path}.{prop.Name}";
-				object? value = GenerateDifferentValue(prop.PropertyType, prop.GetValue(source), propertyPath, activeObjects, activeNullTypes);
+				object? value = GenerateDifferentValue(prop.PropertyType, prop.GetValue(source), propertyPath, activeObjects, activeNullTypes, ignoreReadOnlyProperties);
 				object? original = prop.GetValue(source);
 				prop.SetValue(result, value);
 
@@ -170,7 +176,7 @@ if (IsSameValue(original, prop.GetValue(result)))
 			? originalItems.Cast<object?>().SequenceEqual(actualItems.Cast<object?>())
 			: Equals(original, actual);
 
-	private object GenerateDifferentCollection(Type type, object? reference, string path, HashSet<object> activeObjects, HashSet<Type> activeNullTypes)
+	private object GenerateDifferentCollection(Type type, object? reference, string path, HashSet<object> activeObjects, HashSet<Type> activeNullTypes, bool ignoreReadOnlyProperties)
 	{
 		if (type.IsArray && !type.IsSZArray)
 			throw new NotSupportedException($"Only single-dimensional zero-based arrays are supported at [{path}].");
@@ -192,7 +198,7 @@ if (IsSameValue(original, prop.GetValue(result)))
 			for (int i = 0; i < result.Length; i++)
 			{
 				object? original = values.ElementAtOrDefault(i);
-				result.SetValue(GenerateDifferentValue(elementType, original, $"{path}[{i}]", activeObjects, activeNullTypes), i);
+				result.SetValue(GenerateDifferentValue(elementType, original, $"{path}[{i}]", activeObjects, activeNullTypes, ignoreReadOnlyProperties), i);
 			}
 
 			return type.IsGenericType && type.GetGenericTypeDefinition() == typeof(List<>)
@@ -273,16 +279,21 @@ if (IsSameValue(original, prop.GetValue(result)))
 		};
 	}
 
-	private static PropertyInfo[] GetDifferentProperties(Type type, string path)
+	private static PropertyInfo[] GetDifferentProperties(Type type, string path, bool ignoreReadOnlyProperties)
 	{
 		PropertyInfo[] properties = type.GetProperties(BindingFlags.Public | BindingFlags.Instance);
 		foreach (PropertyInfo prop in properties)
 		{
-			if (prop.GetIndexParameters().Length != 0 || prop.GetMethod is not { IsPublic: true } || prop.SetMethod is not { IsPublic: true })
+			if (prop.GetIndexParameters().Length != 0 || prop.GetMethod is not { IsPublic: true })
+				throw new NotSupportedException($"Property [{path}.{prop.Name}] must be a readable and writable non-indexed property.");
+
+			if (prop.SetMethod is not { IsPublic: true } && !ignoreReadOnlyProperties)
 				throw new NotSupportedException($"Property [{path}.{prop.Name}] must be a readable and writable non-indexed property.");
 		}
 
-		return properties;
+		return ignoreReadOnlyProperties
+			? [.. properties.Where(prop => prop.SetMethod is { IsPublic: true })]
+			: properties;
 	}
 
 	public object GenerateClassInstance(Type type)
