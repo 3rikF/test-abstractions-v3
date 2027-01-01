@@ -143,7 +143,7 @@ public sealed class AutoProperties(Random? rand = null)
 				object? original = prop.GetValue(source);
 				prop.SetValue(result, value);
 
-				if (IsComparableValue(prop.PropertyType) && IsSameValue(original, prop.GetValue(result)))
+if (IsSameValue(original, prop.GetValue(result)))
 					throw new InvalidOperationException($"Property [{propertyPath}] did not change after setting a different value; its setter may be ignored.");
 			}
 
